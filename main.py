@@ -1052,7 +1052,7 @@ class MapViewer(QtWidgets.QGraphicsView):
         self.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QtWidgets.QGraphicsView.AnchorViewCenter)
         self.setDragMode(QtWidgets.QGraphicsView.NoDrag)
-        self.setViewportUpdateMode(QtWidgets.QGraphicsView.SmartViewportUpdate)
+        self.setViewportUpdateMode(QtWidgets.QGraphicsView.FullViewportUpdate)
         self.setMouseTracking(True)
 
         pixmap = QtGui.QPixmap(str(background_path))
@@ -1095,6 +1095,7 @@ class MapViewer(QtWidgets.QGraphicsView):
         self._drone_item.setBrush(QtGui.QBrush(drone_color))
         self._drone_item.setPen(QtGui.QPen(QtGui.QColor("black"), 1))
         self._drone_item.setOpacity(0.9)
+        self._drone_item.setZValue(10)
         scene.addItem(self._drone_item)
         heading_pen = QtGui.QPen(QtGui.QColor("#ffe05c"), 2)
         heading_pen.setCosmetic(True)
@@ -1244,6 +1245,7 @@ class MapViewer(QtWidgets.QGraphicsView):
         self._drone_heading_item.setVisible(True)
         # Heading 0 deg points north; rotate graphic so zero aligns with +Y (up).
         self._drone_heading_item.setRotation((90.0 - heading_deg) % 360.0)
+        self.scene().update()
 
     def _map_to_scene(self, x_map: float, y_map: float) -> QtCore.QPointF:
         px = self._scene_center.x() + (x_map * self._px_per_meter_x)
@@ -1310,7 +1312,10 @@ class MapViewer(QtWidgets.QGraphicsView):
             self._drone_local_position[1],
         )
         self._drone_map_position = (map_x, map_y, self._drone_local_position[2])
-        self._drone_item.setPos(self._map_to_scene(map_x, map_y))
+        scene_pos = self._map_to_scene(map_x, map_y)
+        self._drone_item.setPos(scene_pos)
+        self.scene().update()
+        self.viewport().update()
 
     def get_drone_map_position(self) -> tuple[float, float, float]:
         return self._drone_map_position
@@ -1988,6 +1993,8 @@ class CalibrationWizard(QtWidgets.QDialog):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    vehicleOriginReceived = QtCore.pyqtSignal(dict)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Local Map Viewer (NED)")
@@ -2024,6 +2031,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.json_bridge.data_received.connect(self._handle_drone_update)
         self.json_bridge.headingReceived.connect(self._handle_drone_heading_update)
         self.json_bridge.tagPositionsReceived.connect(self._handle_tag_positions)
+        self.vehicleOriginReceived.connect(self._handle_vehicle_origin)
         self.viewer.positionSelected.connect(self._handle_position_request)
         self.viewer.originChanged.connect(self._handle_origin_changed)
         self.viewer.mousePositionChanged.connect(self._handle_mouse_position)
@@ -2640,9 +2648,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._disconnect_mavlink()
         self.mavlink = candidate
         self._origin_from_vehicle = False
+        self._vehicle_origin_alt = None
         candidate.start_local_position_feed(
             self.json_bridge.submit,
-            origin_callback=self._handle_vehicle_origin,
+            origin_callback=self.vehicleOriginReceived.emit,
             heartbeat_callback=self._handle_heartbeat_tick,
         )
         self._connection_status_label.setText(f"MAVLink: Connected ({endpoint})")
