@@ -72,6 +72,7 @@ DEFAULT_DISCOVERY_ENDPOINTS = [
     "udp:0.0.0.0:14550",
 ]
 CALIBRATION_POSITION_MAX_AGE = 2.5  # seconds
+MAVLINK_AUTOCONNECT = os.environ.get("MAVLINK_AUTO_CONNECT", "0") == "1"
 
 
 @dataclass(frozen=True)
@@ -1998,7 +1999,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mavlink: Optional[MavlinkClient] = None
         self._origin_from_vehicle = False
         self.json_bridge.start()
-        self._establish_mavlink(MAVLINK_CONNECTION_STRING)
 
         if ENABLE_SIMULATION:
             simulate_psn_stream(self.json_bridge)
@@ -2007,6 +2007,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._calibration_dialog: Optional[CalibrationWizard] = None
         self._calibration_samples_local: dict[str, tuple[float, float]] = {}
         self._calibration_sequence: list[str] = []
+
+        if MAVLINK_AUTOCONNECT:
+            QtCore.QTimer.singleShot(
+                0, lambda: self._establish_mavlink(MAVLINK_CONNECTION_STRING)
+            )
+        else:
+            self._status.showMessage(
+                "MAVLink disconnected. Enter an endpoint and press Connect."
+            )
 
     def _handle_drone_update(self, x_m: float, y_m: float, z_m: float) -> None:
         now = time.time()
