@@ -46,6 +46,7 @@ except ImportError:  # pragma: no cover - pymavlink may be missing during setup
 # --- Configuration knobs ----------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parent
 BACKGROUND_IMAGE = PROJECT_ROOT / "stadium.png"
+CALIBRATION_FILE = PROJECT_ROOT / "calibration.json"
 MAP_WIDTH_METERS = 40.0
 MAP_HEIGHT_METERS = 20.0
 GRID_SPACING_METERS = 1.0
@@ -1998,11 +1999,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.mavlink: Optional[MavlinkClient] = None
         self._origin_from_vehicle = False
+        self._vehicle_origin_alt: Optional[float] = None
+        self._calibration_loaded = False
         self.json_bridge.start()
 
         if ENABLE_SIMULATION:
             simulate_psn_stream(self.json_bridge)
 
+        self._load_calibration()
         self._handle_mission_plan_change()
         self._calibration_dialog: Optional[CalibrationWizard] = None
         self._calibration_samples_local: dict[str, tuple[float, float]] = {}
@@ -2309,6 +2313,38 @@ class MainWindow(QtWidgets.QMainWindow):
             "Calibration started – follow the wizard to capture center and corners."
         )
 
+    def _save_calibration(self, matrix: tuple, offset: tuple) -> None:
+        data = {
+            "matrix": matrix,
+            "offset": offset,
+        }
+        try:
+            with open(CALIBRATION_FILE, "w") as f:
+                json.dump(data, f, indent=2)
+            print(f"[Viewer] Calibration saved to {CALIBRATION_FILE}")
+        except Exception as exc:
+            print(f"[Viewer] Failed to save calibration: {exc}")
+
+    def _load_calibration(self) -> None:
+        if not CALIBRATION_FILE.exists():
+            return
+        try:
+            with open(CALIBRATION_FILE, "r") as f:
+                data = json.load(f)
+            matrix = tuple(tuple(row) for row in data["matrix"])
+            offset = tuple(data["offset"])
+            if self.viewer.set_local_to_map_transform(matrix, offset):
+                print(f"[Viewer] Loaded calibration from {CALIBRATION_FILE}")
+                self._calibration_loaded = True
+                canvas_bounds = self.viewer.get_canvas_bounds()
+                self.viewer.update_stage_bounds(*canvas_bounds)
+                self.mission_panel.set_map_bounds(*canvas_bounds)
+                map_center_x = (canvas_bounds[0] + canvas_bounds[1]) / 2.0
+                map_center_y = (canvas_bounds[2] + canvas_bounds[3]) / 2.0
+                self._handle_origin_changed(map_center_x, map_center_y)
+        except Exception as exc:
+            print(f"[Viewer] Failed to load calibration: {exc}")
+
     def _handle_calibration_step(self, step_index: int) -> None:
         dialog = self._calibration_dialog
         if not dialog:
@@ -2386,6 +2422,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Calculated transform is singular. Repeat the calibration with wider separation between corners.",
             )
             return
+
+        self._save_calibration(matrix, offset)
+        self._calibration_loaded = True
 
         canvas_bounds = self.viewer.get_canvas_bounds()
         self.viewer.update_stage_bounds(*canvas_bounds)
