@@ -2683,7 +2683,7 @@ def simulate_psn_stream(bridge: JsonStreamBridge, radius_m: float = 8.0) -> None
 def main(argv: Optional[Iterable[str]] = None) -> int:
     app = QtWidgets.QApplication(list(argv or sys.argv))
     window = MainWindow()
-    window.show()
+    window.showMaximized()
     return app.exec_()
 
 
