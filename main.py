@@ -317,6 +317,32 @@ class MavlinkClient:
         except AttributeError:
             print("[MAVLink] set_gps_global_origin not available in this pymavlink build.")
 
+    def send_home_position(self, latitude_deg: float, longitude_deg: float, altitude_m: float) -> None:
+        if not self._link or mavutil is None:
+            print(
+                f"[MAVLink] (offline) Home position skipped: lat={latitude_deg:.7f} lon={longitude_deg:.7f} alt={altitude_m:.1f}"
+            )
+            return
+        try:
+            self._link.mav.command_long_send(
+                MAVLINK_TARGET_SYSTEM or self._link.target_system,
+                MAVLINK_TARGET_COMPONENT or self._link.target_component,
+                mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+                0,
+                0,
+                0,
+                0,
+                0,
+                float(latitude_deg),
+                float(longitude_deg),
+                float(altitude_m),
+            )
+            print(
+                f"[MAVLink] Home position -> lat={latitude_deg:.7f} lon={longitude_deg:.7f} alt={altitude_m:.1f} m"
+            )
+        except Exception as exc:
+            print(f"[MAVLink] Failed to set home position: {exc}")
+
     def start_local_position_feed(
         self,
         callback,
@@ -435,6 +461,11 @@ class MavlinkClient:
             print("[MAVLink] Requested HOME_POSITION message.")
         except Exception as exc:
             print(f"[MAVLink] Could not request HOME_POSITION: {exc}")
+
+    def get_home_position(self) -> Optional[dict[str, float]]:
+        if self._home_position is None:
+            return None
+        return dict(self._home_position)
 
     def _mission_rows_with_home(self, mission_rows: List[MissionRow]) -> List[MissionRow]:
         if not mission_rows:
@@ -1290,6 +1321,9 @@ class MapViewer(QtWidgets.QGraphicsView):
     def get_drone_heading_deg(self) -> Optional[float]:
         return self._drone_heading_deg
 
+    def get_origin_map_coords(self) -> tuple[float, float]:
+        return self._ekf_origin_map.x(), self._ekf_origin_map.y()
+
     def get_map_bounds(self) -> tuple[float, float, float, float]:
         return self._map_bounds
 
@@ -2077,10 +2111,25 @@ class MainWindow(QtWidgets.QMainWindow):
         client = self._get_active_mavlink("set EKF origin")
         if not client:
             return
-        client.send_ekf_origin(lat, lon, FIELD_GEOREF.alt_m)
+        altitude_m = self._resolve_origin_altitude(client)
+        client.send_ekf_origin(lat, lon, altitude_m)
+        client.send_home_position(lat, lon, altitude_m)
+        self._vehicle_origin_alt = altitude_m
         self._status.showMessage(
-            f"EKF origin -> map x={map_x:+.2f} m y={map_y:+.2f} m"
+            f"Origin/Home -> map x={map_x:+.2f} m y={map_y:+.2f} m"
         )
+
+    def _resolve_origin_altitude(self, client: Optional[MavlinkClient]) -> float:
+        if self._vehicle_origin_alt is not None and math.isfinite(self._vehicle_origin_alt):
+            return self._vehicle_origin_alt
+        if client:
+            home = client.get_home_position()
+            if home is not None:
+                alt = home.get("alt")
+                if isinstance(alt, (int, float)) and math.isfinite(float(alt)):
+                    self._vehicle_origin_alt = float(alt)
+                    return self._vehicle_origin_alt
+        return FIELD_GEOREF.alt_m
 
     def _handle_mouse_position(self, map_x: float, map_y: float) -> None:
         local_x, local_y = self.viewer.map_to_local(map_x, map_y)
@@ -2176,11 +2225,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewer.set_mission_waypoints(overlays)
 
     def _handle_vehicle_origin(self, payload: dict) -> None:
-        if self._origin_from_vehicle:
-            return
         lat = payload.get("lat")
         lon = payload.get("lon")
         alt = payload.get("alt", FIELD_GEOREF.alt_m)
+        if isinstance(alt, (int, float)) and math.isfinite(float(alt)):
+            self._vehicle_origin_alt = float(alt)
+
+        if self._calibration_loaded:
+            # If we have a calibrated map, we enforce the map's origin (Lat/Lon)
+            # but use the drone's reported altitude to avoid ground crashes.
+            map_x, map_y = self.viewer.get_origin_map_coords()
+            cal_lat, cal_lon = FIELD_GEOREF.map_to_latlon(map_x, map_y)
+            client = self._get_active_mavlink("sync calibrated origin")
+            if client:
+                # Use the drone's altitude for the new origin
+                origin_alt = self._vehicle_origin_alt if self._vehicle_origin_alt is not None else FIELD_GEOREF.alt_m
+                client.send_ekf_origin(cal_lat, cal_lon, origin_alt)
+                client.send_home_position(cal_lat, cal_lon, origin_alt)
+                self._status.showMessage(
+                    f"Synced drone origin to calibration (Alt: {origin_alt:.1f} m)"
+                )
+            return
+
+        if self._origin_from_vehicle:
+            return
         if lat is None or lon is None:
             print("[Viewer] Vehicle origin message missing lat/lon fields; ignoring.")
             return
@@ -2269,6 +2337,14 @@ class MainWindow(QtWidgets.QMainWindow):
         calibrate_btn = QtWidgets.QPushButton("Calibrate Field")
         calibrate_btn.clicked.connect(self._start_calibration)
         toolbar.addWidget(calibrate_btn)
+        toolbar.addSeparator()
+        toolbar.addWidget(QtWidgets.QLabel("Flight Mode:"))
+        self._mode_combo = QtWidgets.QComboBox()
+        self._mode_combo.addItems(["GUIDED", "LOITER", "BRAKE", "LAND"])
+        toolbar.addWidget(self._mode_combo)
+        mode_btn = QtWidgets.QPushButton("Set Mode")
+        mode_btn.clicked.connect(self._handle_set_mode)
+        toolbar.addWidget(mode_btn)
 
     def _start_calibration(self) -> None:
         if self._calibration_dialog:
@@ -2581,6 +2657,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._connection_status_label.setText("MAVLink: Disconnected")
         self._connection_status_label.setStyleSheet("padding: 0 8px; color: #ff7043")
         self._last_heartbeat_timestamp = 0.0
+        self._vehicle_origin_alt = None
         self._status.showMessage("MAVLink disconnected.")
 
     def _get_active_mavlink(self, action: str) -> Optional[MavlinkClient]:
