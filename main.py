@@ -241,6 +241,12 @@ class MavlinkClient:
             print(f"[MAVLink] Mode switch to {mode} failed: {exc}")
             return False
 
+    def set_mode(self, mode: str) -> bool:
+        if not self._link:
+            print(f"[MAVLink] Cannot set mode to {mode}: no active connection.")
+            return False
+        return self._try_set_mode(mode)
+
     def close(self) -> None:
         self._stop_event.set()
         if self._position_thread:
@@ -2604,6 +2610,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewer.clear_navigation_target()
         self._update_target_indicator()
         self._status.showMessage("Navigation target cleared.")
+
+    def _handle_set_mode(self) -> None:
+        mode = self._mode_combo.currentText().strip().upper() if hasattr(self, "_mode_combo") else ""
+        if not mode:
+            self._status.showMessage("Select a flight mode before sending the request.")
+            return
+        client = self._get_active_mavlink(f"switch to {mode}")
+        if not client:
+            return
+        if client.set_mode(mode):
+            self._status.showMessage(f"Mode change requested: {mode}.")
+        else:
+            self._status.showMessage(f"Failed to set mode to {mode}. Check MAVLink logs.")
 
     def _handle_heartbeat_tick(self) -> None:
         self._last_heartbeat_timestamp = time.time()
